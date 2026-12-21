@@ -1,6 +1,5 @@
 """Trigger the public monitoring site's existing sync and verify the saved run."""
 import json
-import os
 import time
 import urllib.error
 import urllib.parse
@@ -36,16 +35,13 @@ def sync():
     if before.get("pending"):
         state = before
     else:
-        # A manual run explicitly validates the current deployment.
-        trigger = "force=1" if os.environ.get("GITHUB_EVENT_NAME") != "schedule" else "auto=1"
-        state = request(f"/api/sync?{trigger}", "POST")
+        # The workflow is the hourly timer. Avoid the browser refresh
+        # throttle, which can skip a run when GitHub starts a little early.
+        state = request("/api/sync?force=1", "POST")
     if not state.get("run"):
         raise RuntimeError("site did not report a run")
     if not state.get("pending") and state.get("run") == before.get("run"):
-        if os.environ.get("GITHUB_EVENT_NAME") != "schedule" or not state.get("completed"):
-            raise RuntimeError("manual validation did not start or resume a run")
-        print("The hourly run is already saved.")
-        return
+        raise RuntimeError("sync did not start or resume a run")
     stalls = 0
     while state.get("pending"):
         cursor = state["run"]
