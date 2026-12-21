@@ -31,6 +31,15 @@ def request(path, method="GET", payload=None):
             if error.code not in (409, 429, 500, 502, 503, 504):
                 raise
             last_error = error
+            if path == "/api/sync/receipt":
+                try:
+                    details = json.load(error)
+                except (OSError, ValueError):
+                    details = {}
+                code = details.get("code", "unavailable") if isinstance(details, dict) else "unavailable"
+                print(f"Receipt request returned HTTP {error.code} ({code})", flush=True)
+                if error.code == 409 and code != "receipt_write_conflict":
+                    raise RuntimeError(f"could not record receipt: HTTP 409 ({code})") from error
         except (OSError, ValueError) as error:
             last_error = error
     raise RuntimeError(f"{method} {path} failed") from last_error
@@ -59,7 +68,8 @@ def sync():
             print("GitHub workflow identity verified. Push run correctly rejected as a scheduled receipt.", flush=True)
         else:
             raise RuntimeError("a push run was accepted as an automatic receipt")
-    if before.get("pending"):
+    recent_run = before.get("run", 0) >= int(time.time() * 1000) - 15 * 60_000
+    if before.get("pending") and recent_run:
         state = before
     else:
         # The workflow is the hourly timer. Avoid the browser refresh
@@ -83,21 +93,28 @@ def sync():
         if stalls:
             time.sleep(3)
     saved = request("/api/state")
-    if saved.get("run") != state.get("run") or saved.get("pending") or not saved.get("completed"):
+    site_run = state["run"]
+    completed = next((r for r in saved.get("recentCompletions", []) if r["run"] == site_run), None)
+    if completed is None and saved.get("run") == site_run and not saved.get("pending"):
+        completed = saved
+    if completed is None or completed.get("completed", 0) < site_run:
         raise RuntimeError("the completed run could not be read back from storage")
-    batch = saved.get("batch") or {}
+    batch = completed.get("batch") or {}
     if not batch.get("total") or not batch.get("success"):
         raise RuntimeError("the persisted run recorded no successful store checks")
     if event == "schedule":
         run_id = os.environ["GITHUB_RUN_ID"]
-        request("/api/sync/receipt", "POST", {"siteRun": saved["run"], "identityToken": identity_token()})
+        request("/api/sync/receipt", "POST", {"siteRun": site_run, "identityToken": identity_token()})
         receipt = request("/api/state").get("lastScheduledSync") or {}
-        if receipt.get("githubRun") != run_id or receipt.get("siteRun") != saved["run"]:
+        if receipt.get("githubRun") != run_id or receipt.get("siteRun") != site_run:
             raise RuntimeError("the automatic run receipt was not persisted")
-    failed_sources = (saved.get("coverage") or {}).get("catalogFailures", []) + (saved.get("backfill") or {}).get("failed", [])
+        print(f"Verified scheduled receipt: githubRun={run_id} siteRun={site_run} slot={receipt['slot']}", flush=True)
+    failed_sources = completed.get("failedSources")
+    if failed_sources is None:
+        failed_sources = (completed.get("coverage") or {}).get("catalogFailures", []) + (completed.get("backfill") or {}).get("failed", [])
     if failed_sources:
         print("::warning title=Source coverage::" + ", ".join(failed_sources))
-    print(f"run={saved['run']} completed={saved['completed']} batch={batch} pending=0")
+    print(f"run={site_run} completed={completed['completed']} batch={batch} pending=0")
 
 
 def check_schedule():
