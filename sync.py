@@ -74,7 +74,7 @@ def sync():
     else:
         # The workflow is the hourly timer. Avoid the browser refresh
         # throttle, which can skip a run when GitHub starts a little early.
-        state = request("/api/sync?force=1", "POST")
+        state = request("/api/sync?force=1&github=1", "POST")
     if not state.get("run"):
         raise RuntimeError("site did not report a run")
     if not state.get("pending") and state.get("run") == before.get("run"):
@@ -87,10 +87,10 @@ def sync():
         state = request("/api/sync?" + query, "POST")
         pending = state.get("pending") or []
         next_position = (state.get("run"), len(pending), pending[0] if pending else None)
-        stalls = stalls + 1 if next_position == position else 0
+        stalls = stalls + 1 if next_position == position and not state.get("stepBusy") else 0
         if stalls >= 5:
             raise RuntimeError(f"run {cursor} stopped advancing")
-        if stalls:
+        if stalls or state.get("stepBusy"):
             time.sleep(3)
     saved = request("/api/state")
     site_run = state["run"]
