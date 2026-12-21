@@ -1,5 +1,6 @@
 """Trigger the public monitoring site's existing sync and verify the saved run."""
 import json
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -9,20 +10,25 @@ BASE = "https://play-finance-byoc.sinergi-jaya-3120.chatgpt.site"
 DEADLINE = time.monotonic() + 12 * 60
 
 
-def request(path, method="GET"):
+def request(path, method="GET", payload=None):
     for delay in (0, 2, 5, 10):
         if delay:
             time.sleep(delay)
         if time.monotonic() >= DEADLINE:
             raise TimeoutError("sync exceeded its 12-minute deadline")
         try:
-            req = urllib.request.Request(BASE + path, method=method, headers={"Accept": "application/json"})
+            headers = {"Accept": "application/json"}
+            body = None
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+                body = json.dumps(payload).encode()
+            req = urllib.request.Request(BASE + path, data=body, method=method, headers=headers)
             with urllib.request.urlopen(req, timeout=60) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
-            if error.code == 409:
+            if error.code == 409 and payload is None:
                 return request("/api/state")
-            if error.code not in (429, 500, 502, 503, 504):
+            if error.code not in (409, 429, 500, 502, 503, 504):
                 raise
             last_error = error
         except (OSError, ValueError) as error:
@@ -61,8 +67,31 @@ def sync():
     batch = saved.get("batch") or {}
     if not batch.get("total") or not batch.get("success"):
         raise RuntimeError("the persisted run recorded no successful store checks")
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        run_id = os.environ["GITHUB_RUN_ID"]
+        request("/api/sync/receipt", "POST", {"githubRun": run_id, "siteRun": saved["run"]})
+        receipt = request("/api/state").get("lastScheduledSync") or {}
+        if receipt.get("githubRun") != run_id or receipt.get("siteRun") != saved["run"]:
+            raise RuntimeError("the automatic run receipt was not persisted")
+    failed_sources = (saved.get("coverage") or {}).get("catalogFailures", []) + (saved.get("backfill") or {}).get("failed", [])
+    if failed_sources:
+        print("::warning title=Source coverage::" + ", ".join(failed_sources))
     print(f"run={saved['run']} completed={saved['completed']} batch={batch} pending=0")
 
 
+def check_schedule():
+    now = int(time.time() * 1000)
+    hour = 3600000
+    expected = (now - 55 * 60000) // hour * hour + 35 * 60000
+    receipt = request("/api/state").get("lastScheduledSync") or {}
+    if receipt.get("slot", 0) < expected:
+        raise RuntimeError("No verified scheduled sync receipt for the latest elapsed hourly slot")
+    print(f"Scheduled run {receipt['githubRun']} persisted at {receipt['completed']}")
+
+
 if __name__ == "__main__":
-    sync()
+    import sys
+    if "--health" in sys.argv:
+        check_schedule()
+    else:
+        sync()
