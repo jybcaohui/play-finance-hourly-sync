@@ -10,7 +10,7 @@ BASE = "https://play-finance-byoc.sinergi-jaya-3120.chatgpt.site"
 DEADLINE = time.monotonic() + 12 * 60
 
 
-def request(path, method="GET", payload=None, token=None):
+def request(path, method="GET", payload=None):
     for delay in (0, 2, 5, 10):
         if delay:
             time.sleep(delay)
@@ -18,8 +18,6 @@ def request(path, method="GET", payload=None, token=None):
             raise TimeoutError("sync exceeded its 12-minute deadline")
         try:
             headers = {"Accept": "application/json"}
-            if token:
-                headers["Authorization"] = "Bearer " + token
             body = None
             if payload is not None:
                 headers["Content-Type"] = "application/json"
@@ -51,6 +49,16 @@ def identity_token():
 
 def sync():
     before = request("/api/state")
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event == "push":
+        try:
+            request("/api/sync/receipt", "POST", {"siteRun": before["run"], "identityToken": identity_token()})
+        except urllib.error.HTTPError as error:
+            if error.code != 422:
+                raise
+            print("GitHub workflow identity verified. Push run correctly rejected as a scheduled receipt.", flush=True)
+        else:
+            raise RuntimeError("a push run was accepted as an automatic receipt")
     if before.get("pending"):
         state = before
     else:
@@ -80,22 +88,12 @@ def sync():
     batch = saved.get("batch") or {}
     if not batch.get("total") or not batch.get("success"):
         raise RuntimeError("the persisted run recorded no successful store checks")
-    event = os.environ.get("GITHUB_EVENT_NAME")
     if event == "schedule":
         run_id = os.environ["GITHUB_RUN_ID"]
-        request("/api/sync/receipt", "POST", {"siteRun": saved["run"]}, token=identity_token())
+        request("/api/sync/receipt", "POST", {"siteRun": saved["run"], "identityToken": identity_token()})
         receipt = request("/api/state").get("lastScheduledSync") or {}
         if receipt.get("githubRun") != run_id or receipt.get("siteRun") != saved["run"]:
             raise RuntimeError("the automatic run receipt was not persisted")
-    elif event == "push":
-        try:
-            request("/api/sync/receipt", "POST", {"siteRun": saved["run"]}, token=identity_token())
-        except urllib.error.HTTPError as error:
-            if error.code != 422:
-                raise
-            print("GitHub workflow identity verified. Push run correctly rejected as a scheduled receipt.")
-        else:
-            raise RuntimeError("a push run was accepted as an automatic receipt")
     failed_sources = (saved.get("coverage") or {}).get("catalogFailures", []) + (saved.get("backfill") or {}).get("failed", [])
     if failed_sources:
         print("::warning title=Source coverage::" + ", ".join(failed_sources))
