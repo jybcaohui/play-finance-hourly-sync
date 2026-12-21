@@ -1,0 +1,27 @@
+name: Hourly Play Finance sync
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/hourly.yml
+      - sync.py
+  schedule:
+    - cron: '35 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-finance-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - name: Check out scheduler
+        uses: actions/checkout@v4
+      - name: Trigger sync and verify persisted result
+        run: python3 sync.py
