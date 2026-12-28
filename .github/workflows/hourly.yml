@@ -42,19 +42,27 @@ jobs:
       - name: Trigger sync and verify persisted result
         if: steps.plan.outputs.base == 'run'
         run: python3 sync.py
-      - name: Prepare Diandian browser dependency
+      - name: Reserve the daytime Diandian slot
         if: steps.plan.outputs.diandian == 'run'
+        id: reserve
+        env:
+          SYNC_SLOT: ${{ steps.plan.outputs.slot }}
+        run: python3 sync.py --reserve-diandian
+      - name: Prepare Diandian browser dependency
+        if: steps.reserve.outputs.allowed == 'true'
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1.57.0
           google-chrome --version
       - name: Cross-check Diandian listings and removals
-        if: steps.plan.outputs.diandian == 'run'
+        if: steps.reserve.outputs.allowed == 'true'
         timeout-minutes: 6
         env:
           DIANDIAN_SESSION: ${{ secrets.DIANDIAN_SESSION }}
+          DIANDIAN_MAX_READS: ${{ steps.reserve.outputs.max_reads }}
+          DIANDIAN_END_AT: ${{ steps.reserve.outputs.end_at }}
         run: node diandian.mjs "$RUNNER_TEMP/diandian-candidates.json"
       - name: Verify with Google Play India and save cross-check receipt
-        if: steps.plan.outputs.diandian == 'run'
+        if: steps.reserve.outputs.allowed == 'true'
         env:
           SYNC_SLOT: ${{ steps.plan.outputs.slot }}
         run: python3 sync.py --diandian "$RUNNER_TEMP/diandian-candidates.json"

@@ -65,23 +65,24 @@ def automatic_source():
     return None
 
 
-def hourly_plan(state, now, source, event):
+def hourly_plan(state, now, source):
     slot = (now + 30_000 - 35 * 60_000) // 3_600_000 * 3_600_000 + 35 * 60_000
     if not source:
-        return {"slot": slot, "base": "run", "diandian": "skip" if event == "push" else "run"}
+        return {"slot": slot, "base": "run", "diandian": "skip"}
     synced = (state.get("lastScheduledSync") or {}).get("slot", 0) >= slot
     checked = state.get("diandianSync") or {}
     checked_slot = checked.get("slot")
     if checked_slot is None:
         checked_slot = (checked.get("completed", 0) - 35 * 60_000) // 3_600_000 * 3_600_000 + 35 * 60_000
     diandian_done = checked_slot >= slot and checked.get("failed") == 0
-    return {"slot": slot, "base": "skip" if synced else "run", "diandian": "skip" if diandian_done else "run"}
+    daytime = (slot // 3_600_000 + 8) % 24 in (9, 13, 17)
+    return {"slot": slot, "base": "skip" if synced else "run", "diandian": "run" if daytime and not diandian_done else "skip"}
 
 
 def plan_hourly_run():
     source = automatic_source()
     state = request("/api/state") if source else {}
-    plan = hourly_plan(state, int(time.time() * 1000), source, os.environ.get("GITHUB_EVENT_NAME"))
+    plan = hourly_plan(state, int(time.time() * 1000), source)
     if os.environ.get("DIANDIAN_PAUSED") == "true":
         plan["diandian"] = "skip"
         print("Diandian is paused while provider access is restricted.", flush=True)
@@ -178,12 +179,27 @@ def save_diandian_check(filename):
     print(f"Verified Diandian receipt: {json.dumps(saved, ensure_ascii=False)}", flush=True)
 
 
+def reserve_diandian_access():
+    slot = int(os.environ["SYNC_SLOT"])
+    permit = request("/api/sync/diandian/reserve", "POST", {
+        "slot": slot, "trigger": automatic_source(), "identityToken": identity_token(),
+    })
+    allowed = permit.get("allowed") is True
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
+        result.write(f"allowed={'true' if allowed else 'false'}\n")
+        if allowed:
+            result.write(f"max_reads={int(permit['maxReads'])}\nend_at={int(permit['endAt'])}\n")
+    print("Diandian window reserved." if allowed else f"Diandian skipped: {permit.get('reason')}", flush=True)
+
+
 if __name__ == "__main__":
     import sys
     if "--health" in sys.argv:
         check_schedule()
     elif "--plan" in sys.argv:
         plan_hourly_run()
+    elif "--reserve-diandian" in sys.argv:
+        reserve_diandian_access()
     elif len(sys.argv) == 3 and sys.argv[1] == "--diandian":
         save_diandian_check(sys.argv[2])
     else:
