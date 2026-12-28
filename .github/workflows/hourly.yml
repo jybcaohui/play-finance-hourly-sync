@@ -2,6 +2,14 @@ name: Hourly Play Finance sync
 
 on:
   workflow_dispatch:
+    inputs:
+      trigger_source:
+        description: 'Source of this run'
+        type: choice
+        options:
+          - manual
+          - cron-job.org
+        default: manual
   push:
     paths:
       - .github/workflows/hourly.yml
@@ -22,22 +30,30 @@ jobs:
   sync:
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    env:
+      SYNC_TRIGGER: ${{ inputs.trigger_source }}
     steps:
       - name: Check out scheduler
         uses: actions/checkout@v4
+      - name: Reuse completed checks for this hourly slot
+        id: plan
+        run: python3 sync.py --plan
       - name: Trigger sync and verify persisted result
+        if: steps.plan.outputs.base == 'run'
         run: python3 sync.py
       - name: Prepare Diandian browser dependency
-        if: github.event_name != 'push'
+        if: steps.plan.outputs.diandian == 'run'
         run: |
           npm install --no-save --no-audit --no-fund playwright-core@1.57.0
           google-chrome --version
       - name: Cross-check Diandian listings and removals
-        if: github.event_name != 'push'
+        if: steps.plan.outputs.diandian == 'run'
         timeout-minutes: 6
         env:
           DIANDIAN_SESSION: ${{ secrets.DIANDIAN_SESSION }}
         run: node diandian.mjs "$RUNNER_TEMP/diandian-candidates.json"
       - name: Verify with Google Play India and save cross-check receipt
-        if: github.event_name != 'push'
+        if: steps.plan.outputs.diandian == 'run'
+        env:
+          SYNC_SLOT: ${{ steps.plan.outputs.slot }}
         run: python3 sync.py --diandian "$RUNNER_TEMP/diandian-candidates.json"

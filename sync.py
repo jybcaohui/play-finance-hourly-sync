@@ -56,6 +56,38 @@ def identity_token():
         return json.load(response)["value"]
 
 
+def automatic_source():
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if event == "schedule":
+        return "github-schedule"
+    if event == "workflow_dispatch" and os.environ.get("SYNC_TRIGGER") == "cron-job.org":
+        return "cron-job.org"
+    return None
+
+
+def hourly_plan(state, now, source, event):
+    slot = (now + 30_000 - 35 * 60_000) // 3_600_000 * 3_600_000 + 35 * 60_000
+    if not source:
+        return {"slot": slot, "base": "run", "diandian": "skip" if event == "push" else "run"}
+    synced = (state.get("lastScheduledSync") or {}).get("slot", 0) >= slot
+    checked = state.get("diandianSync") or {}
+    checked_slot = checked.get("slot")
+    if checked_slot is None:
+        checked_slot = (checked.get("completed", 0) - 35 * 60_000) // 3_600_000 * 3_600_000 + 35 * 60_000
+    diandian_done = checked_slot >= slot and checked.get("failed") == 0
+    return {"slot": slot, "base": "skip" if synced else "run", "diandian": "skip" if diandian_done else "run"}
+
+
+def plan_hourly_run():
+    source = automatic_source()
+    state = request("/api/state") if source else {}
+    plan = hourly_plan(state, int(time.time() * 1000), source, os.environ.get("GITHUB_EVENT_NAME"))
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        for key, value in plan.items():
+            output.write(f"{key}={value}\n")
+    print(f"Hourly plan: source={source or 'manual/push'} {plan}", flush=True)
+
+
 def sync():
     before = request("/api/state")
     event = os.environ.get("GITHUB_EVENT_NAME")
@@ -102,9 +134,10 @@ def sync():
     batch = completed.get("batch") or {}
     if not batch.get("total") or not batch.get("success"):
         raise RuntimeError("the persisted run recorded no successful store checks")
-    if event == "schedule":
+    source = automatic_source()
+    if source:
         run_id = os.environ["GITHUB_RUN_ID"]
-        request("/api/sync/receipt", "POST", {"siteRun": site_run, "identityToken": identity_token()})
+        request("/api/sync/receipt", "POST", {"siteRun": site_run, "identityToken": identity_token(), "trigger": source})
         receipt = request("/api/state").get("lastScheduledSync") or {}
         if receipt.get("githubRun") != run_id or receipt.get("siteRun") != site_run:
             raise RuntimeError("the automatic run receipt was not persisted")
@@ -131,6 +164,10 @@ def save_diandian_check(filename):
     with open(filename, encoding="utf-8") as source:
         report = json.load(source)
     report["identityToken"] = identity_token()
+    source = automatic_source()
+    if source:
+        report["trigger"] = source
+        report["slot"] = int(os.environ["SYNC_SLOT"])
     receipt = request("/api/sync/diandian", "POST", report)
     saved = request("/api/state").get("diandianSync") or {}
     if receipt.get("githubRun") != os.environ["GITHUB_RUN_ID"] or receipt != saved:
@@ -142,6 +179,8 @@ if __name__ == "__main__":
     import sys
     if "--health" in sys.argv:
         check_schedule()
+    elif "--plan" in sys.argv:
+        plan_hourly_run()
     elif len(sys.argv) == 3 and sys.argv[1] == "--diandian":
         save_diandian_check(sys.argv[2])
     else:
