@@ -10,6 +10,9 @@ const start=Date.parse(day+'T00:00:00+08:00')
 const output=process.argv[2]
 let stage='读取会话'
 let browser
+class TableReadError extends Error {}
+const diagnostic=error=>error instanceof TableReadError?error.message:
+ error.name==='TimeoutError'?'页面加载超时':'浏览器读取失败'
 
 async function readTable(context,kind){
  const mode=kind==='listed'?0:1
@@ -18,7 +21,7 @@ async function readTable(context,kind){
  const page=await context.newPage()
  try {
   const response=await page.goto(url.href,{waitUntil:'domcontentloaded',timeout:45000})
-  if(!response?.ok())throw Error('页面返回 HTTP '+response?.status())
+  if(!response?.ok())throw new TableReadError('页面返回 HTTP '+(response?.status()||'未知'))
   const seen=new Map()
   let total=null
   for(let index=0;index<12;index++){
@@ -32,24 +35,40 @@ async function readTable(context,kind){
       .map(a=>[a.href,{link:a.href,name:a.innerText.trim()}])).values()]
     const dates=body.split('\n').filter(line=>line.startsWith(day+' ')).length
     const query=new URLSearchParams(location.search)
-    return {valid:location.pathname===path&&document.title.includes('Google Play印度区财务')&&
-      !/登录后可查看真实数据|暂无权限/.test(body)&&query.get('time')?.startsWith(String(Date.parse(day+'T00:00:00+08:00'))+'-')&&
+    return {loginRequired:/登录后可查看真实数据|请先登录/.test(body),unavailable:body.includes('暂无权限'),
+      valid:location.pathname===path&&document.title.includes('Google Play印度区财务')&&
+      query.get('time')?.startsWith(String(Date.parse(day+'T00:00:00+08:00'))+'-')&&
       (kind!=='listed'||query.get('upkind')==='1'),count:count===undefined?null:Number(count),dates,rows,empty:body.includes('暂无数据')}
    },{day,path:url.pathname,kind})
-   if(!current.valid||current.count===null||current.dates!==current.rows.length||
+   if(current.loginRequired)throw new TableReadError('需要重新登录')
+   if(current.unavailable)throw new TableReadError('当前账号不能读取此表')
+   if(!current.valid)throw new TableReadError('日期、地区或分类筛选未确认')
+   if(current.count===null||current.dates!==current.rows.length||
       (total!==null&&current.count!==total)||(!current.count&&!current.empty))
-     throw Error('页面未登录、筛选不匹配或记录不完整')
+     throw new TableReadError('表格条数未对齐：显示 '+current.count+'，日期 '+current.dates+'，包链接 '+current.rows.length)
    total=current.count
    const previousSize=seen.size
    for(const row of current.rows)seen.set(row.link,row)
    if(seen.size===total)return {total,rows:[...seen.values()]}
-   if(seen.size===previousSize||seen.size>total)throw Error('分页未前进')
-   const next=page.locator('button.btn-next:not([disabled]), [aria-label="Next Page"]:not([aria-disabled="true"])')
-   if(await next.count()!==1)throw Error('无法确认全部分页')
+   if(seen.size===previousSize||seen.size>total)throw new TableReadError('分页未前进：已读 '+seen.size+' / '+total)
+   const next=page.locator('button.btn-next, [aria-label="Next Page"], [aria-label="下一页"], li.ant-pagination-next button')
+     .filter({visible:true})
+   if(await next.count()!==1||!await next.isEnabled())throw new TableReadError('无法确认下一页：已读 '+seen.size+' / '+total)
    await next.click({timeout:5000})
   }
-  throw Error('超过分页核查上限')
+  throw new TableReadError('超过分页核查上限')
  } finally {await page.close()}
+}
+async function readConfirmedTable(context,kind){
+ try{
+  const first=await readTable(context,kind)
+  if(first.total)return first
+ }catch(error){
+  const cause=diagnostic(error)
+  if(/需要重新登录|不能读取|HTTP (401|403)/.test(cause))throw error
+  console.warn('点点'+kind+'读取重试：'+cause)
+ }
+ return readTable(context,kind)
 }
 async function resolvePackage(context,row,kind){
  const source=new URL(row.link)
@@ -69,14 +88,13 @@ async function resolvePackage(context,row,kind){
 try{
  const storageState=JSON.parse(process.env.DIANDIAN_SESSION||'null')
  delete process.env.DIANDIAN_SESSION
- if(!storageState||!output)throw Error('未配置邮箱会话')
+ if(!storageState||!output)throw new TableReadError('未配置邮箱会话')
  browser=await chromium.launch({headless:true,channel:'chrome'})
  const context=await browser.newContext({timezoneId,storageState})
  const receipt={day,counts:{},candidates:[],unresolved:0}
  for(const kind of ['listed','removed']){
   stage=kind==='listed'?'读取上架监控':'读取下架监控'
-  let table=await readTable(context,kind)
-  if(!table.total)table=await readTable(context,kind)
+  const table=await readConfirmedTable(context,kind)
   receipt.counts[kind]=table.total
   const matches=table.rows.filter(row=>keywords.test(row.name.replace(/\s/gu,'')))
   const room=20-receipt.candidates.length
@@ -86,10 +104,10 @@ try{
    for(const item of resolved)if(item)receipt.candidates.push(item);else receipt.unresolved++
   }
  }
- if(!receipt.counts.listed&&!receipt.counts.removed)throw Error('两张表均为空，无法确认会话有效')
+ if(!receipt.counts.listed&&!receipt.counts.removed)throw new TableReadError('两张表均为空，无法确认会话有效')
  await writeFile(output,JSON.stringify(receipt),{mode:0o600})
  console.log(JSON.stringify({day,counts:receipt.counts,candidates:receipt.candidates.length,unresolved:receipt.unresolved}))
 }catch(error){
- console.error('点点核查失败（'+stage+'）：'+(error.name==='TimeoutError'?'页面加载超时':'未能核实会话或表格完整性'))
+ console.error('点点核查失败（'+stage+'）：'+diagnostic(error))
  process.exitCode=1
 }finally{await browser?.close()}
