@@ -29,17 +29,19 @@ async function readTable(context,kind){
    await page.waitForTimeout(index===0?6500:2000)
    const current=await page.evaluate(({day,path,kind})=>{
     const body=document.body.innerText
+    const restricted=location.pathname.startsWith('/banuser/')
     const count=body.split('\n').find(l=>/^\d+\s*个应用$/.test(l.trim()))?.match(/\d+/)?.[0]
     const rows=[...new Map([...document.querySelectorAll('a[href*="/app/"][href*="/googleplay"]')]
       .filter(a=>a.innerText.trim()&&a.origin===location.origin)
       .map(a=>[a.href,{link:a.href,name:a.innerText.trim()}])).values()]
     const dates=body.split('\n').filter(line=>line.startsWith(day+' ')).length
     const query=new URLSearchParams(location.search)
-    return {loginRequired:/登录后可查看真实数据|请先登录/.test(body),unavailable:body.includes('暂无权限'),
+    return {restricted,loginRequired:/登录后可查看真实数据|请先登录/.test(body),unavailable:body.includes('暂无权限'),
       valid:location.pathname===path&&document.title.includes('Google Play印度区财务')&&
       query.get('time')?.startsWith(String(Date.parse(day+'T00:00:00+08:00'))+'-')&&
       (kind!=='listed'||query.get('upkind')==='1'),count:count===undefined?null:Number(count),dates,rows,empty:body.includes('暂无数据')}
    },{day,path:url.pathname,kind})
+   if(current.restricted)throw new TableReadError('点点限制了当前会话访问')
    if(current.loginRequired)throw new TableReadError('需要重新登录')
    if(current.unavailable)throw new TableReadError('当前账号不能读取此表')
    if(!current.valid)throw new TableReadError('日期、地区或分类筛选未确认')
@@ -65,7 +67,7 @@ async function readConfirmedTable(context,kind){
   if(first.total)return first
  }catch(error){
   const cause=diagnostic(error)
-  if(/需要重新登录|不能读取|HTTP (401|403)/.test(cause))throw error
+  if(/限制了当前会话|需要重新登录|不能读取|HTTP (401|403)/.test(cause))throw error
   console.warn('点点'+kind+'读取重试：'+cause)
  }
  return readTable(context,kind)

@@ -82,6 +82,9 @@ def plan_hourly_run():
     source = automatic_source()
     state = request("/api/state") if source else {}
     plan = hourly_plan(state, int(time.time() * 1000), source, os.environ.get("GITHUB_EVENT_NAME"))
+    if os.environ.get("DIANDIAN_PAUSED") == "true":
+        plan["diandian"] = "skip"
+        print("Diandian is paused while provider access is restricted.", flush=True)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for key, value in plan.items():
             output.write(f"{key}={value}\n")

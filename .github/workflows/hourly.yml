@@ -32,6 +32,7 @@ jobs:
     timeout-minutes: 22
     env:
       SYNC_TRIGGER: ${{ inputs.trigger_source }}
+      DIANDIAN_PAUSED: ${{ vars.DIANDIAN_PAUSED }}
     steps:
       - name: Check out scheduler
         uses: actions/checkout@v4
