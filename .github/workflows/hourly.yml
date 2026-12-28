@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/hourly.yml
       - sync.py
+      - diandian.mjs
   schedule:
     - cron: '35 * * * *'
 
@@ -19,10 +20,24 @@ concurrency:
 
 jobs:
   sync:
-    runs-on: ubuntu-latest
-    timeout-minutes: 14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
     steps:
       - name: Check out scheduler
         uses: actions/checkout@v4
       - name: Trigger sync and verify persisted result
         run: python3 sync.py
+      - name: Prepare Diandian browser dependency
+        if: github.event_name != 'push'
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.57.0
+          google-chrome --version
+      - name: Cross-check Diandian listings and removals
+        if: github.event_name != 'push'
+        timeout-minutes: 6
+        env:
+          DIANDIAN_SESSION: ${{ secrets.DIANDIAN_SESSION }}
+        run: node diandian.mjs "$RUNNER_TEMP/diandian-candidates.json"
+      - name: Verify with Google Play India and save cross-check receipt
+        if: github.event_name != 'push'
+        run: python3 sync.py --diandian "$RUNNER_TEMP/diandian-candidates.json"

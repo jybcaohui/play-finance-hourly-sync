@@ -127,9 +127,22 @@ def check_schedule():
     print(f"Scheduled run {receipt['githubRun']} persisted at {receipt['completed']}")
 
 
+def save_diandian_check(filename):
+    with open(filename, encoding="utf-8") as source:
+        report = json.load(source)
+    report["identityToken"] = identity_token()
+    receipt = request("/api/sync/diandian", "POST", report)
+    saved = request("/api/state").get("diandianSync") or {}
+    if receipt.get("githubRun") != os.environ["GITHUB_RUN_ID"] or receipt != saved:
+        raise RuntimeError("Diandian cross-check receipt could not be read back from storage")
+    print(f"Verified Diandian receipt: {json.dumps(saved, ensure_ascii=False)}", flush=True)
+
+
 if __name__ == "__main__":
     import sys
     if "--health" in sys.argv:
         check_schedule()
+    elif len(sys.argv) == 3 and sys.argv[1] == "--diandian":
+        save_diandian_check(sys.argv[2])
     else:
         sync()
