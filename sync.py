@@ -185,6 +185,9 @@ def reserve_diandian_access():
         "slot": slot, "trigger": automatic_source(), "identityToken": identity_token(),
     })
     allowed = permit.get("allowed") is True
+    if allowed:
+        with open(os.path.join(os.environ["RUNNER_TEMP"], "diandian-plan.json"), "w", encoding="utf-8") as plan:
+            json.dump(permit, plan, ensure_ascii=False)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
         result.write(f"allowed={'true' if allowed else 'false'}\n")
         if allowed:

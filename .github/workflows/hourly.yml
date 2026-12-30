@@ -15,6 +15,7 @@ on:
       - .github/workflows/hourly.yml
       - sync.py
       - diandian.mjs
+      - diandian.test.mjs
   schedule:
     - cron: '35 * * * *'
 
@@ -36,6 +37,9 @@ jobs:
     steps:
       - name: Check out scheduler
         uses: actions/checkout@v4
+      - name: Verify deferred candidates and evening backfill
+        if: github.event_name == 'push'
+        run: node --test diandian.test.mjs
       - name: Reuse completed checks for this hourly slot
         id: plan
         run: python3 sync.py --plan
@@ -60,9 +64,12 @@ jobs:
           DIANDIAN_SESSION: ${{ secrets.DIANDIAN_SESSION }}
           DIANDIAN_MAX_READS: ${{ steps.reserve.outputs.max_reads }}
           DIANDIAN_END_AT: ${{ steps.reserve.outputs.end_at }}
-        run: node diandian.mjs "$RUNNER_TEMP/diandian-candidates.json"
+        run: node diandian.mjs "$RUNNER_TEMP/diandian-candidates.json" "$RUNNER_TEMP/diandian-plan.json"
       - name: Verify with Google Play India and save cross-check receipt
-        if: steps.reserve.outputs.allowed == 'true'
+        if: ${{ !cancelled() && steps.reserve.outputs.allowed == 'true' }}
         env:
           SYNC_SLOT: ${{ steps.plan.outputs.slot }}
-        run: python3 sync.py --diandian "$RUNNER_TEMP/diandian-candidates.json"
+        run: |
+          if test -f "$RUNNER_TEMP/diandian-candidates.json"; then
+            python3 sync.py --diandian "$RUNNER_TEMP/diandian-candidates.json"
+          fi
