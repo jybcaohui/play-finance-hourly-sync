@@ -1,0 +1,19 @@
+name: One-time Diandian access check
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Chromium client
+        run: npm install --no-save --no-audit --no-fund playwright-core@1.57.0
+      - name: Read India Finance listing and removal tables
+        env:
+          DIANDIAN_SESSION: ${{ secrets.DIANDIAN_SESSION }}
+          DIANDIAN_MAX_READS: "2"
+        run: |
+          export DIANDIAN_END_AT="$(( $(date +%s%3N) + 180000 ))"
+          node diandian.mjs "$RUNNER_TEMP/diandian-access-check.json"
